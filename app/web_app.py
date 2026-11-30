@@ -20,7 +20,7 @@ from pathlib import Path
 
 from app_auth import clear_session, forget_credentials, has_credentials, has_session, launch_login, save_credentials
 from app_runtime import (
-    APP_DATA, APP_NAME, PICKED_REPORT_NAME, Settings, export_message, load_settings, open_run_log,
+    APP_DATA, APP_NAME, PICKED_REPORT_NAME, Settings, export_message, has_ledger_data, load_settings, open_run_log,
     public_error, run_export, run_lock, run_summary, save_settings,
 )
 from run_history import RunRecorder, history_signature, is_progress, period_label, read_runs, tone_of
@@ -239,7 +239,7 @@ class Bridge:
         text = self._settings.output_dir.strip()
         folder = Path(text)
         if not text or not folder.is_absolute():
-            return {"folder": False, "sources": 0, "report": False, "modified": None, "overview": None}
+            return {"folder": False, "sources": 0, "ledger": False, "report": False, "modified": None, "overview": None}
         report = folder / REPORT_NAME
         try:
             sources = len(find_sources(folder))
@@ -255,7 +255,8 @@ class Bridge:
             else:
                 overview = read_overview(report)
                 self._overview_cache[key] = (version, overview)
-        return {"folder": True, "sources": sources, "report": stat is not None, "overview": overview,
+        return {"folder": True, "sources": sources, "ledger": not sources and has_ledger_data(),
+                "report": stat is not None, "overview": overview,
                 "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="minutes") if stat else None}
 
     def _state(self) -> dict:

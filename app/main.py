@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox
 import ui_kit as ui
 from app_auth import clear_session, forget_credentials, has_credentials, launch_login, save_credentials
 from app_runtime import (
-    APP_DATA, APP_NAME, PICKED_REPORT_NAME, Settings, completed_period, load_settings, open_run_log,
+    APP_DATA, APP_NAME, PICKED_REPORT_NAME, Settings, completed_period, has_ledger_data, load_settings, open_run_log,
     public_error, run_export, run_lock, run_scheduled, run_summary, save_settings,
 )
 from site_profile import ProfileError, SiteProfile, load_site_profile, save_site_profile
@@ -212,7 +212,7 @@ class ExportApp:
     def build_summary(self, root):
         px = ui.px
         card = ui.Card(root, title="汇总分析",
-                       note="合并保存目录里的扣款明细并去重，\n生成网页报告，含罚款预警和待确认清单。")
+                       note="导入保存目录里的新扣款明细，\n从本机底账生成罚款预警和待确认清单。")
         card.grid(row=2, column=2, sticky="nsew", padx=(px(6), 0), pady=(0, px(12)))
         body = card.body
         info = ui.frame(body)
@@ -273,7 +273,12 @@ class ExportApp:
             report_time = datetime.fromtimestamp(report.stat().st_mtime) if report.is_file() else None
         except OSError:
             files, report_time = [], None
-        self.summary_files.set(f"保存目录里有 {len(files)} 份扣款明细" if files else "保存目录里还没有扣款明细")
+        if files:
+            self.summary_files.set(f"保存目录里有 {len(files)} 份扣款明细")
+        elif has_ledger_data():
+            self.summary_files.set("本机底账有扣款记录，可以直接生成汇总")
+        else:
+            self.summary_files.set("保存目录和本机底账里还没有扣款记录")
         self.summary_last.set(f"上次生成 {report_time:%m-%d %H:%M}" if report_time else "还没有生成过汇总报告")
         self.open_report_button.state(("!disabled",) if report_time else ("disabled",))
 

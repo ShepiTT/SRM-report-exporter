@@ -287,15 +287,17 @@ function lines(target,labels,series,{h=200,fmtv=v=>fmt(v,1)}={}){
 }
 
 // ---------------- 头部与提醒
-const T=D.totals,C=Object.fromEntries(D.comp.map(r=>[r.cat,r])),CH=D.chain,P=D.params;
+const T=D.totals,C=Object.fromEntries(D.comp.map(r=>[r.cat,r])),CH=D.chain,P=D.params,L=D.ledger;
 const cnt=c=>(C[c]||{n:0}).n,amt=c=>(C[c]||{amt:0}).amt;
 $('#sub').textContent=`${D.first} 至 ${D.last} · ${fmt(T.n)} 张有效扣款单 · 合计 ${wan(T.amt)} 元`;
-$('#meta').textContent=`数据截至 ${D.as_of} · 来自 ${D.sources.length} 份扣款明细（${fmt(T.rows)} 行，去重后 ${fmt(T.unique)} 张，作废 ${fmt(T.void_n)} 张未计）`;
+$('#meta').textContent=L
+ ? `数据截至 ${D.as_of} · 本机底账 ${fmt(T.unique)} 张（最近全量核对 ${L.last_full.slice(5,16).replace('T',' ')}）＋ ${fmt(L.files)} 份扣款明细`
+ : `数据截至 ${D.as_of} · 来自 ${D.sources.length} 份扣款明细（${fmt(T.rows)} 行，去重后 ${fmt(T.unique)} 张，作废 ${fmt(T.void_n)} 张未计）`;
 $('#gen').textContent='生成于 '+D.generated;
 (function(){
  const items=[];
  const stale=Math.round((new Date(D.today)-new Date(D.as_of))/864e5);
- if(stale>3)items.push(`数据截至 ${D.as_of}，距今已 ${stale} 天。待确认状态和观察清单以那天为准，建议先导出最近的扣款明细再汇总。`);
+ if(stale>3)items.push(`数据截至 ${D.as_of}，距今已 ${stale} 天。待确认状态和观察清单以那天为准，建议${L?'先刷新或导出一次再汇总':'先导出最近的扣款明细再汇总'}。`);
  if(D.gap_days>0)items.push(`导出区间之间缺了 ${D.gap_days} 天：`+D.gaps.slice(0,6).map(g=>g[0]===g[1]?g[0]:`${g[0]} 至 ${g[1]}`).join('、')+(D.gaps.length>6?' 等':'')+'。这些天的单据没有算进来。');
  (D.warnings||[]).forEach(w=>items.push(esc(w)));
  if(items.length)$('#alerts').innerHTML=`<div class="banner warn"><div class="tag">请留意</div><div class="body"><ul>${items.map(t=>`<li>${t}</li>`).join('')}</ul></div></div>`;
@@ -403,7 +405,7 @@ $('#gen').textContent='生成于 '+D.generated;
   all.filter(o.f),{rowClass:r=>r.key?'key':'',empty:'没有待确认的单据'}));
  const notes=[];
  if(cf.pending_n>all.length)notes.push(`共 ${fmt(cf.pending_n)} 张，这里列出全部关键单据和要求确认日期最早的单据，共 ${fmt(all.length)} 张。`);
- if(D.as_of<D.today)notes.push(`状态是 ${D.as_of} 导出时的；已过确认期限的单据，系统可能已经自动确认，以 SRM 为准。`);
+ if(D.as_of<D.today)notes.push(`状态是 ${D.as_of} ${L?'核对':'导出'}时的；已过确认期限的单据，系统可能已经自动确认，以 SRM 为准。`);
  if(notes.length)$('#pending').insertAdjacentHTML('afterend',`<p class="note">${notes.join('')}</p>`);
  const rows=cf.by_cat.filter(r=>r.n>=5).map(r=>({...r,manual:1-r.auto})).sort((a,b)=>b.manual-a.manual);
  hbars($('#manual'),rows,{val:r=>r.manual*100,label:r=>r.cat,color:r=>COLOR[groupOf(r.cat)],fmtv:v=>fmt(v,0)+'%',right:r=>`${fmt(r.n)} 张`,w0:76,

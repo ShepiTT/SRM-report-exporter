@@ -131,28 +131,33 @@ def _day(value) -> date | None:
         return None
 
 
-def _sheet_rows(sheet, fields) -> Iterable[list]:
-    rows = sheet.iter_rows(values_only=True)
-    header = next(rows, None)
-    if not header:
-        return
+def _source_columns(header, fields) -> list:
     position = {}
     for index, label in enumerate(header):
         label = _text(label)
         if label and label not in position:
             position[label] = index
     if "扣款单号" not in position:
-        return
-    columns = [(position.get(label), key) for label, key in fields]
-    for row in rows:
-        if not row:
-            continue
-        values = []
-        for index, key in columns:
-            raw = row[index] if index is not None and index < len(row) else None
-            values.append(_number(raw) if key in MONEY_KEYS else _text(raw))
-        if values[0]:
-            yield values
+        return []
+    return [(position.get(label), key) for label, key in fields]
+
+
+def _source_row(row, columns) -> list:
+    values = []
+    for index, key in columns:
+        value = row[index] if index is not None and index < len(row) else None
+        values.append(_number(value) if key in MONEY_KEYS else _text(value))
+    return values if values and values[0] else []
+
+
+def _sheet_rows(sheet, fields) -> Iterable[list]:
+    rows = sheet.iter_rows(values_only=True)
+    columns = _source_columns(next(rows, ()), fields)
+    if columns:
+        for row in rows:
+            values = _source_row(row, columns)
+            if values:
+                yield values
 
 
 def _read_workbook(path: Path) -> dict:
@@ -199,14 +204,20 @@ def load_source(path: Path, cache_dir: Path | None = None) -> tuple[dict, str | 
             pass
     data = _read_workbook(path)
     if cache_name:
+        staged = None
         try:
             cache_dir.mkdir(parents=True, exist_ok=True)
-            staged = cache_dir / (cache_name + ".tmp")
-            with gzip.open(staged, "wt", encoding="utf-8") as stream:
-                json.dump(data, stream, ensure_ascii=False)
+            with NamedTemporaryFile("wb", dir=cache_dir, suffix=".tmp", delete=False) as temporary:
+                staged = Path(temporary.name)
+                with gzip.open(temporary, "wt", encoding="utf-8") as stream:
+                    json.dump(data, stream, ensure_ascii=False)
             staged.replace(cache_dir / cache_name)
         except OSError:
-            pass
+            if staged is not None:
+                try:
+                    staged.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return data, cache_name
 
 
@@ -325,6 +336,8 @@ def _coverage(sources_meta: list[dict], first: date, last: date):
             start = min(first, end)
         intervals.append((start, end))
         ends.append(end)
+    if any(item.get("kind") == "srm_full" for item in sources_meta):
+        return max(ends), []
     merged = []
     for start, end in sorted(intervals):
         if merged and start <= merged[-1][1] + timedelta(days=1):
@@ -338,7 +351,7 @@ def _coverage(sources_meta: list[dict], first: date, last: date):
 
 
 def analyze(records: dict, details: dict, sources_meta: list[dict], *, today: date | None = None,
-            options: SummaryOptions | None = None) -> dict:
+            options: SummaryOptions | None = None, include_mcp: bool = False) -> dict:
     today = today or date.today()
     options = options or SummaryOptions()
     brand_prefixes = {brand: brand for detail in details.values() if (brand := _text(detail.get("brand")))}
@@ -602,13 +615,17 @@ def analyze(records: dict, details: dict, sources_meta: list[dict], *, today: da
             row[short + "_amt"] = _round(sum(record["amount"] for record in groups[cat]))
         row["amt"] = _round(row["ls_amt"] + row["qc_amt"] + row["kc_amt"])
         stores[name] = row
+    penalty_stores = {}
     for item in penalties:
         if item["store"]:
             key = store_geo.clean_store(item["store"], brand_prefixes)
             matched = stores_for(key)
             if len(matched) == 1:
-                stores[matched[0]]["pen"] += 1
-                stores[matched[0]]["pen_amt"] = _round(stores[matched[0]]["pen_amt"] + item["amt"])
+                name = matched[0]
+                stores[name]["pen"] += 1
+                stores[name]["pen_amt"] = _round(stores[name]["pen_amt"] + item["amt"])
+                if include_mcp:
+                    penalty_stores[item["id"]] = name
     top_stores = sorted(stores.values(), key=lambda row: row["amt"] + row["pen_amt"], reverse=True)[:15]
     top_counts = sorted(stores.values(), key=lambda row: row["ls"] + row["qc"] + row["kc"], reverse=True)[:15]
 
@@ -691,7 +708,8 @@ def analyze(records: dict, details: dict, sources_meta: list[dict], *, today: da
                   "rate": rates}
 
     sources = [{key: item[key] for key in ("name", "rows", "range", "fetched")} for item in sources_meta]
-    return {
+    source_rows = sum(item["rows"] for item in sources)
+    data = {
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "today": today.isoformat(),
         "as_of": as_of.isoformat() if as_of else "",
@@ -700,7 +718,7 @@ def analyze(records: dict, details: dict, sources_meta: list[dict], *, today: da
         "sources": sources,
         "totals": {"n": len(valid), "amt": _round(total_amount), "void_n": len(void),
                    "void_amt": _round(sum(record["amount"] for record in void)),
-                   "rows": sum(item["rows"] for item in sources_meta),
+                   "rows": source_rows, "duplicates": max(0, source_rows - len(all_records)),
                    "unique": len(all_records)},
         "groups": GROUPS, "comp": composition, "pareto": pareto, "trend": trend,
         "chain": chain, "watch": watch, "penalties": penalties,
@@ -711,6 +729,21 @@ def analyze(records: dict, details: dict, sources_meta: list[dict], *, today: da
         "params": {"band_low": BAND_LOW, "band_high": BAND_HIGH, "watch_days": WATCH_DAYS,
                    "match_days": MATCH_DAYS, "yuan_per_piece": piece_rate},
     }
+    latest_full = next((item for item in sources_meta if item.get("kind") == "srm_full"), None)
+    if latest_full is not None:
+        data["ledger"] = {"last_full": latest_full["fetched"], "files": _file_source_count(sources_meta)}
+    if include_mcp:
+        data["mcp"] = {
+            "stores": list(stores.values()), "pending": pending,
+            "documents": [{"id": record["id"], "store": penalty_stores.get(record["id"], record["store"]),
+                           "cat": record["cat"], "amt": _round(record["amount"]), "day": record["day"].isoformat(),
+                           "status": record["status"]} for record in valid],
+        }
+    return data
+
+
+def _file_source_count(sources_meta: list[dict]) -> int:
+    return sum(item.get("kind") not in ("srm_full", "srm_recent") for item in sources_meta)
 
 
 # ---------------------------------------------------------------- 入口
@@ -740,10 +773,14 @@ def read_overview(path) -> dict | None:
     def label(value):
         return value if isinstance(value, str) else ""
 
+    ledger = data.get("ledger")
+    files = count(ledger.get("files")) if isinstance(ledger, dict) else None
+    if files is None and isinstance(data.get("sources"), list):
+        files = len(data["sources"])
     return {
         "generated": label(data.get("generated")), "today": label(data.get("today")),
         "first": label(data.get("first")), "last": label(data.get("last")),
-        "files": len(data["sources"]) if isinstance(data.get("sources"), list) else None,
+        "files": files,
         "documents": count(totals.get("n")),
         "pending": count(confirm.get("pending_n")), "key": count(confirm.get("key_n")),
         "due_today": count(confirm.get("due_today")), "overdue": count(confirm.get("overdue")),
@@ -779,10 +816,16 @@ def build_summary(paths: Iterable[Path], out_path: Path, *, cache_dir: Path | No
         _prune_cache(cache_dir, used_cache)
 
     progress("正在合并去重并计算汇总。")
-    records, details, _rows, duplicates = _merge(loaded)
-    data = analyze(records, details, meta, today=today, options=options)
-    data["totals"]["duplicates"] = duplicates
-    data["warnings"] = warnings
+    records, details, _rows, _duplicates = _merge(loaded)
+    return build_summary_from_data(records, details, meta, out_path, today=today, options=options, warnings=warnings)
+
+
+def build_summary_from_data(records: dict, details: dict, sources_meta: list[dict], out_path: Path, *,
+                            today: date | None = None, options: SummaryOptions | None = None,
+                            warnings: Iterable[str] = ()) -> SummaryResult:
+    data = analyze(records, details, sources_meta, today=today, options=options)
+    warnings = tuple(warnings)
+    data["warnings"] = list(warnings)
 
     out_path = Path(out_path)
     try:
@@ -793,4 +836,4 @@ def build_summary(paths: Iterable[Path], out_path: Path, *, cache_dir: Path | No
         staged.replace(out_path)
     except OSError:
         raise SummaryError("无法写入汇总报告，请检查保存目录是否可写，并关闭已打开的同名文件。") from None
-    return SummaryResult(out_path, len(loaded), data["totals"]["n"], data["first"], data["last"], tuple(warnings))
+    return SummaryResult(out_path, _file_source_count(sources_meta), data["totals"]["n"], data["first"], data["last"], warnings)

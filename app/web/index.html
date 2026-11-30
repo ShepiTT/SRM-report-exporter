@@ -532,7 +532,7 @@ const S = {
   schedule: { loading: true },   // Windows 任务计划里实际的任务
   switchPending: null,
   site: { ready: false }, login: { stored: false, session: false },
-  summary: { folder: false, sources: 0, report: false, overview: null },
+  summary: { folder: false, sources: 0, ledger: false, report: false, overview: null },
   runs: [], job: null, open: new Set(), openedFirst: false,
 };
 const BUSY = { export: "正在导出…", summary: "正在生成汇总…", login: "等待浏览器登录…", settings: "正在保存…" };
@@ -755,7 +755,7 @@ function renderSummary() {
   const m = S.summary, o = m.overview;
   $("#openReport").disabled = !m.report;
   $("#sumAuto").setAttribute("aria-checked", !!S.prefs.summary_auto);
-  $("#genSum").disabled = !S.ready || !m.folder || !m.sources;
+  $("#genSum").disabled = !S.ready || !m.folder || (!m.sources && !m.ledger);
   const updated = o && parseTime(o.generated) || parseTime(m.modified);
   $("#sumMeta").textContent = !S.ready ? "读取中…" : updated ? `更新于 ${relDay(updated)} ${hm(updated)}` : "还没有生成过报告";
   const has = !!o && [o.pending, o.key, o.due_today, o.overdue, o.watch].every(n => typeof n === "number");
@@ -780,8 +780,9 @@ function renderSummary() {
   if (S.ready) {
     if (!m.folder) { title = "先选择保存目录"; text = "导出的 Excel 和汇总报告都放在这里。"; }
     else if (m.report) { title = "报告里读不到统计"; text = "重新生成一次汇总，这里就会显示待确认和预警数字。"; }
-    else if (!m.sources) { title = "保存目录里还没有扣款明细"; text = "先导出扣款明细，或点「选文件…」汇总别处的 Excel。"; }
-    else { title = `保存目录里有 ${fmt(m.sources)} 份扣款明细`; text = "点「生成汇总」合并去重，生成网页报告。"; }
+    else if (m.ledger) { title = "本机底账有扣款记录"; text = "点「生成汇总」从底账生成网页报告。"; }
+    else if (!m.sources) { title = "还没有扣款记录"; text = "先刷新底账或导出扣款明细，或点「选文件…」汇总别处的 Excel。"; }
+    else { title = `保存目录里有 ${fmt(m.sources)} 份扣款明细`; text = "点「生成汇总」导入新文件，从底账生成网页报告。"; }
   }
   $("#emptyTitle").textContent = title;
   $("#emptyText").textContent = text;

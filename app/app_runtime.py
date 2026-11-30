@@ -4,19 +4,21 @@ import json
 import logging
 import msvcrt
 import os
+import sqlite3
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Callable
 
 from app_auth import AuthError, SessionExpired, get_session
-from export_engine import ExportError, export_reports
+from export_engine import ExportError, export_reports, refresh_ledger
+from ledger import Ledger, Scan
 from run_history import RunRecorder, period_label
-from site_profile import load_site_profile
+from site_profile import PROFILE_NAME, load_site_profile
 from summary_options import load_summary_options
-from summary_report import REPORT_NAME, SummaryError, SummaryResult, build_summary, find_sources
+from summary_report import REPORT_NAME, SummaryError, SummaryResult, build_summary, build_summary_from_data
 
 
 APP_NAME = "SRM 扣款与客诉导出"
@@ -149,61 +151,129 @@ def export_message(outcome: ExportOutcome) -> str:
     return text + "，汇总没有更新" if outcome.summary_error else text
 
 
+def _check_approved_origin(profile, approved_origin):
+    if approved_origin is not None and profile.srm_origin != approved_origin:
+        raise AuthError("SRM 站点已变更，请重新发起请求并在桌面确认。")
+
+
+def _with_session(profile, report, operation, *, scheduled=False):
+    for refresh in (False, True):
+        session = get_session(APP_DATA, refresh=refresh, scheduled=scheduled, profile=profile)
+        try:
+            return operation(session)
+        except SessionExpired:
+            if refresh:
+                raise
+            report("SRM 会话已过期，正在重新登录后重试。")
+        finally:
+            session.close()
+
+
+def _update_summary(folder, report):
+    try:
+        summary = _summarize(folder, None, report)
+        report(f"已更新汇总报告 {summary.path.name}")
+        return summary, None
+    except Exception as error:  # 汇总失败不影响已写好的报表或底账。
+        message = public_error(error)
+        report(f"汇总报告没有更新：{message}")
+        return None, message
+
+
 def run_export(settings: Settings, start: date, end: date, report: Callable[[str], None], *,
-               scheduled=False, saved: Callable | None = None) -> ExportOutcome:
+               scheduled=False, saved: Callable | None = None, approved_origin=None) -> ExportOutcome:
     """导出所选报表；勾了「导出后自动更新汇总」时接着更新汇总。saved 在 Excel 写好、更新汇总之前调用。"""
     settings.validate()
     if start > end:
         raise ValueError("开始日期不能晚于结束日期。")
     with run_lock():
         profile = load_site_profile(APP_DATA)
+        _check_approved_origin(profile, approved_origin)
         report(f"本次区间 {start:%Y-%m-%d} 至 {end:%Y-%m-%d}")
         output = Path(settings.output_dir)
         output.mkdir(exist_ok=True, parents=True)
         report("正在连接 SRM…")
-        for refresh in (False, True):
-            session = get_session(APP_DATA, refresh=refresh, scheduled=scheduled, profile=profile)
-            try:
-                result = export_reports(
-                    session, start, end, output, APP_DATA,
-                    deduct=settings.deduct, complaints=settings.complaints, progress=report,
-                )
-                break
-            except SessionExpired:
-                if refresh:
-                    raise
-                report("SRM 会话已过期，正在重新登录后重试。")
-            finally:
-                session.close()
+        result = _with_session(profile, report, lambda session: export_reports(
+            session, start, end, output, APP_DATA, deduct=settings.deduct, complaints=settings.complaints,
+            progress=report,
+        ), scheduled=scheduled)
         if saved:
             saved(result)
         summary = summary_error = None
-        if settings.summary_after_export and settings.deduct:
-            try:
-                summary = _summarize(output, None, report)
-                report(f"已更新汇总报告 {summary.path.name}")
-            except Exception as error:  # 汇总失败不影响已经导出的 Excel
-                summary_error = public_error(error)
-                report(f"汇总报告没有更新：{summary_error}")
+        if settings.summary_after_export:
+            summary, summary_error = _update_summary(output, report)
         return ExportOutcome(result.files, result.warnings, summary, summary_error)
 
 
+@dataclass(frozen=True)
+class RefreshOutcome:
+    scan: Scan
+    warnings: tuple[str, ...]
+    summary: SummaryResult | None = None
+    summary_error: str | None = None
+
+
+def _refresh_kind(ledger, now):
+    last_full = ledger.latest_scan("full")
+    if last_full is None or now - datetime.fromisoformat(last_full.finished) > timedelta(days=7):
+        return "full"
+    return "recent"
+
+
+def refresh_kind() -> str:
+    profile = load_site_profile(APP_DATA)
+    return _refresh_kind(Ledger(APP_DATA, profile.srm_origin), datetime.now())
+
+
+def run_refresh(report: Callable[[str], None], *, approved_origin=None, approved_kind=None) -> RefreshOutcome:
+    """Use the stored SRM session to update the ledger without exporting Excel."""
+    with run_lock():
+        profile = load_site_profile(APP_DATA)
+        _check_approved_origin(profile, approved_origin)
+        kind = _refresh_kind(Ledger(APP_DATA, profile.srm_origin), datetime.now())
+        if approved_kind is not None and kind != approved_kind:
+            raise ExportError("底账刷新方式已变更，请重新发起请求并在桌面确认。")
+        settings = load_settings()
+        report("正在连接 SRM…")
+        scan, warnings = _with_session(profile, report, lambda session: refresh_ledger(
+            session, APP_DATA, kind=kind, progress=report,
+        ))
+        summary = summary_error = None
+        if settings.summary_after_export:
+            summary, summary_error = _update_summary(Path(settings.output_dir), report)
+        return RefreshOutcome(scan, warnings, summary, summary_error)
+
+
+def _local_ledger():
+    origin = load_site_profile(APP_DATA).srm_origin if (APP_DATA / PROFILE_NAME).exists() else None
+    return Ledger(APP_DATA, origin)
+
+
+def has_ledger_data() -> bool:
+    try:
+        return _local_ledger().has_records()
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+
+
 def _summarize(folder: Path, files, report: Callable[[str], None]):
-    if files:
-        sources, target = [Path(path) for path in files], folder / PICKED_REPORT_NAME
-    else:
-        sources, target = find_sources(folder), folder / REPORT_NAME
-        if not sources:
-            raise SummaryError("保存目录里还没有扣款明细。请先导出扣款明细，或选择要汇总的文件。")
     try:
         options = load_summary_options(APP_DATA)
     except ValueError as error:
         raise SummaryError(str(error)) from None
-    return build_summary(sources, target, cache_dir=APP_DATA / "summary_cache", progress=report, options=options)
+    cache_dir = APP_DATA / "summary_cache"
+    if files:
+        return build_summary([Path(path) for path in files], folder / PICKED_REPORT_NAME,
+                             cache_dir=cache_dir, progress=report, options=options)
+    ledger = _local_ledger()
+    warnings = ledger.sync_folder(folder, cache_dir=cache_dir, progress=report)
+    data = ledger.snapshot()
+    return build_summary_from_data(data.records, data.details, data.sources_meta, folder / REPORT_NAME,
+                                   options=options, warnings=warnings)
 
 
 def run_summary(settings: Settings, report: Callable[[str], None], files=None):
-    """合并保存目录里的扣款明细（或所选文件），生成汇总网页。"""
+    """生成本机底账汇总，或单独汇总明确选定的文件。"""
     folder = Path(settings.output_dir)
     if not settings.output_dir.strip() or not folder.is_absolute():
         raise ValueError("请先选择报表保存位置。")

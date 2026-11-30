@@ -1,10 +1,12 @@
 """按供应商模板生成扣款汇总和各类型明细。"""
 import math
+import os
 import pathlib
 import re
 
-from openpyxl import Workbook
+from openpyxl import LXML, Workbook
 from openpyxl.cell.cell import Cell, ILLEGAL_CHARACTERS_RE
+from openpyxl.compat import safe_string
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -32,6 +34,7 @@ SUMMARY_SPEC = [
 ]
 
 MONEY_FIELDS = {"应扣款金额", "实际扣款金额", "礼品金额"}
+SUMMARY_HEADERS = tuple(label for label, _ in SUMMARY_SPEC) + ("记录ID",)
 
 
 def value_of(r: dict, field: str):
@@ -67,12 +70,55 @@ def money(v):
         return v
 
 
+def template_key(record: dict) -> tuple:
+    return (record.get("templateNumber"), record.get("templateVersion"), record.get("busAccount"))
+
+
+def summary_index(fields) -> dict:
+    return {field["label"]: field["field"] for field in fields}
+
+
+def summary_row(record: dict, index: dict) -> list:
+    row = []
+    for label, aliases in SUMMARY_SPEC:
+        field = next((index[alias] for alias in aliases if alias in index), None)
+        value = value_of(record, field) if field is not None else None
+        row.append(money(value) if label in MONEY_FIELDS else fmt_cell(value))
+    row.append(record.get("id"))
+    return row
+
+
+def detail_row(record: dict, fields) -> list:
+    return [money(value_of(record, field["field"])) if field["label"] in MONEY_FIELDS
+            else fmt_cell(value_of(record, field["field"])) for field in fields]
+
+
+def _clean_text(value: str) -> str:
+    return ILLEGAL_CHARACTERS_RE.sub("", value)[:32767]
+
+
+def readback_cell(value):
+    """返回 Excel 序列化后读出的值，底账据此复用同一行。"""
+    if isinstance(value, str):
+        value = _clean_text(value)
+        if not LXML:
+            # 标准库工作表先以系统换行写出，XML 读回时再统一成 LF。
+            value = value.replace("\n", os.linesep).replace("\r\n", "\n").replace("\r", "\n")
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        stored = safe_string(value)
+        if stored == "":
+            return None
+        return float(stored) if any(marker in stored for marker in ".eE") else int(stored)
+    return value
+
+
 def append_text_safe(ws, values):
     """Treat server-provided text as text even when it looks like a formula."""
     row = []
     for value in values:
         if isinstance(value, str):
-            value = Cell(ws, value=ILLEGAL_CHARACTERS_RE.sub("", value))
+            value = Cell(ws, value=_clean_text(value))
             value.data_type = "s"
         row.append(value)
     ws.append(row)
@@ -112,34 +158,12 @@ def build_excel(records: list[dict], tpl_map: dict, out_path: pathlib.Path, meta
     ws = wb.active
     ws.title = "扣款汇总"
 
-    # 每个模板建立 标签->字段 的索引
-    tpl_index = {}
-    for key, tpl in tpl_map.items():
-        tpl_index[key] = {f["label"]: f["field"] for f in tpl["fields"]}
+    tpl_index = {key: summary_index(template["fields"]) for key, template in tpl_map.items()}
+    ws.append(SUMMARY_HEADERS)
+    for record in records:
+        append_text_safe(ws, summary_row(record, tpl_index.get(template_key(record), {})))
 
-    headers = [c[0] for c in SUMMARY_SPEC] + ["记录ID"]
-    ws.append(headers)
-
-    for r in records:
-        key = (r.get("templateNumber"), r.get("templateVersion"), r.get("busAccount"))
-        idx = tpl_index.get(key, {})
-        row = []
-        for label, aliases in SUMMARY_SPEC:
-            field = None
-            for a in aliases:
-                if a in idx:
-                    field = idx[a]
-                    break
-            if field is None:
-                row.append("")
-            elif label in MONEY_FIELDS:
-                row.append(money(value_of(r, field)))
-            else:
-                row.append(fmt_cell(value_of(r, field)))
-        row.append(r.get("id"))
-        append_text_safe(ws, row)
-
-    style_header(ws, len(headers))
+    style_header(ws, len(SUMMARY_HEADERS))
     autofit(ws)
     for col, (label, _) in enumerate(SUMMARY_SPEC, start=1):
         if label in MONEY_FIELDS:
@@ -149,8 +173,7 @@ def build_excel(records: list[dict], tpl_map: dict, out_path: pathlib.Path, meta
     # ---------- 按模板分页：完整详情字段 ----------
     by_tpl: dict[tuple, list[dict]] = {}
     for r in records:
-        key = (r.get("templateNumber"), r.get("templateVersion"), r.get("busAccount"))
-        by_tpl.setdefault(key, []).append(r)
+        by_tpl.setdefault(template_key(r), []).append(r)
 
     used_names = {"扣款汇总", "抓取说明"}
     for key, recs in sorted(by_tpl.items(), key=lambda kv: -len(kv[1])):
@@ -168,14 +191,8 @@ def build_excel(records: list[dict], tpl_map: dict, out_path: pathlib.Path, meta
         sh = wb.create_sheet(name)
         cols = tpl["fields"]
         append_text_safe(sh, [f["label"] for f in cols])
-        for r in recs:
-            append_text_safe(sh,
-                [
-                    money(value_of(r, f["field"])) if f["label"] in MONEY_FIELDS
-                    else fmt_cell(value_of(r, f["field"]))
-                    for f in cols
-                ]
-            )
+        for record in recs:
+            append_text_safe(sh, detail_row(record, cols))
         style_header(sh, len(cols))
         autofit(sh)
         for c, f in enumerate(cols, start=1):

@@ -84,6 +84,55 @@
 
 `brand_prefixes` 将门店名的前缀对应到显示品牌，`warehouse_org_locations` 将组织编码前缀对应到 `["地点", "省份"]`。`yuan_per_piece` 填每件人民币金额，`chain_start` 用 `YYYY-MM-DD`。本机参数与报表会留在当前电脑。
 
+## 让 AI 查数据（MCP）
+
+`SRMReportMCP.exe` 是供 AI 客户端启动的 Windows 本机 MCP 服务。查询、报告和底账都留在本机。工具返回的数据会进入 AI 客户端，请先确认公司的数据使用要求。
+
+- `--detail summary` 是默认模式。返回汇总数字，可以看到数量、金额合计和分布。文件只显示文件名，门店查询需要详细模式。
+- 只有确认公司允许向所用 AI 服务商提供门店名、单号及单张金额后，再将客户端参数改为 `--detail full`。详细模式也会返回完整文件路径。两种模式均不返回「扣款说明」原文。
+- 刷新底账和导出 Excel 都会在 Windows 桌面弹窗。默认选「否」，五分钟内未确认会取消。登录在桌面程序里完成。
+- 底账会导入保存目录里新增或变更的扣款明细。每次成功导出都顺带全量核对。手动刷新通常回看最近 14 天并额外扫描 10 天作为余量，距上次成功全量核对超过七天时进行全量核对。查询结果的 `as_of` 和 `stale_days` 用于判断底账数据时效。
+
+### Claude Desktop
+
+在 Windows 的 `%APPDATA%\Claude\claude_desktop_config.json` 中加入下列服务器配置，把命令换成自己保存 EXE 的绝对路径，然后完全退出并重开 Claude Desktop。[Claude Desktop 本机 MCP 配置](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
+
+```json
+{
+  "mcpServers": {
+    "srm-report": {
+      "command": "D:\\Example\\SRMReportMCP.exe",
+      "args": ["--detail", "summary"]
+    }
+  }
+}
+```
+
+### Codex
+
+在 `~/.codex/config.toml` 加入下列条目。TOML 单引号可直接保留 Windows 路径中的反斜杠。[Codex MCP 配置](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+```toml
+[mcp_servers.srm_report]
+command = 'D:\Example\SRMReportMCP.exe'
+args = ["--detail", "summary"]
+tool_timeout_sec = 60
+```
+
+### 工具一览
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_overview` | 底账数据范围、核对时间、登录状态和自动导出配置 |
+| `get_summary` | 按创建日期汇总金额、类别、趋势、地区和确认情况 |
+| `get_pending` | 待确认统计、关键单据和到期分布 |
+| `get_watch_list` | 质检转罚款观察清单和升级率 |
+| `find_store` | 查询门店汇总及最近单据，仅详细模式开放 |
+| `build_report` | 在本机生成汇总网页 |
+| `refresh_data` | 经桌面确认后刷新底账 |
+| `export_reports` | 经桌面确认后导出至桌面程序设置的目录，单次最多 31 天 |
+| `get_job` | 查询刷新、导出的进度和结果 |
+
 ## 隐私
 
 程序通过已授权的账号读取设置的站点。站点设置、加密的登录信息、运行记录和日志保存在本机 `%LOCALAPPDATA%\SrmReportExporterPortable`，Excel 和汇总网页也在本机生成和保存。
@@ -104,4 +153,4 @@ python -m venv .venv
 .\build.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-构建产物位于 `dist\SRMReportExporter.exe`。
+桌面程序和 MCP 服务分别构建为 `dist\SRMReportExporter.exe` 与 `dist\SRMReportMCP.exe`。
