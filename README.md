@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ShepiTT/SRM-report-exporter/releases/tag/v1.2.0-beta.1">下载 WebView2 预览版</a> · <a href="https://github.com/ShepiTT/SRM-report-exporter/releases/latest">下载稳定版</a> ·
+  <a href="#一句话让-ai-下载">让 AI 下载</a> ·
   <a href="#软件界面">看界面</a> ·
   <a href="#导出示例">看导出示例</a> ·
   <a href="#使用">本地运行</a> ·
@@ -21,6 +22,14 @@
 </p>
 
 <p align="center"><sub>汇总分析网页示例 · 虚构数据</sub></p>
+
+## 一句话让 AI 下载
+
+复制下面这句话，发给能下载文件的 AI 助手。
+
+```text
+请从 https://github.com/ShepiTT/SRM-report-exporter/releases/latest 下载 Windows x64 版 SRMReportExporter.exe 到我的「下载」文件夹，按同一发布页的 SHA256SUMS.txt 校验，并告诉我文件路径和校验结果。
+```
 
 ## 导出示例
 
